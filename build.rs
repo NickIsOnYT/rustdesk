@@ -93,11 +93,16 @@ fn install_android_deps() {
 fn main() {
     hbb_common::gen_version();
     install_android_deps();
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     #[cfg(all(windows, feature = "inline"))]
     build_manifest();
+    // `cfg(windows)` in a build script describes the host, not the target:
+    // only compile the Windows sources when actually targeting Windows,
+    // otherwise cross builds (e.g. Windows host -> Android) break.
     #[cfg(windows)]
-    build_windows();
-    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if target_os == "windows" {
+        build_windows();
+    }
     if target_os == "macos" {
         #[cfg(target_os = "macos")]
         build_mac();

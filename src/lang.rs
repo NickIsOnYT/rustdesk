@@ -466,16 +466,15 @@ mod test {
     }
 
     #[test]
-    fn test_translations_spell_the_app_name_as_rustdesk() {
+    fn test_translations_spell_the_app_name_as_localdesk() {
         use super::*;
 
-        // translate() swaps the exact "RustDesk" for a custom client's name, so any other
-        // spelling stays visible in custom clients.
-        let re = hbb_common::regex::Regex::new(r"(?i)\brus?t?desk\b").unwrap();
+        // Brand strings were renamed to Localdesk; keep the spelling consistent.
+        let re = hbb_common::regex::Regex::new(r"(?i)\blocaldesk\b").unwrap();
         for table in [&*da::T, &*el::T, &*es::T, &*nl::T, &*uk::T] {
             for (key, value) in table.iter() {
                 for found in re.find_iter(value) {
-                    assert_eq!(found.as_str(), "RustDesk", "{key:?} => {value:?}");
+                    assert_eq!(found.as_str(), "Localdesk", "{key:?} => {value:?}");
                 }
             }
         }

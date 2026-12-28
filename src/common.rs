@@ -702,6 +702,11 @@ impl Drop for CheckTestNatType {
 }
 
 pub fn test_nat_type() {
+    // Without a rendezvous server there is nothing to test against; the retry
+    // loop below would just spin forever.
+    if Config::get_rendezvous_server().is_empty() {
+        return;
+    }
     test_ipv6_sync();
     use std::sync::atomic::{AtomicBool, Ordering};
     std::thread::spawn(move || {
@@ -1068,13 +1073,7 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
 }
 
 pub fn check_software_update() {
-    if is_custom_client() {
-        return;
-    }
-    let opt = LocalConfig::get_option(keys::OPTION_ENABLE_CHECK_UPDATE);
-    if config::option2bool(keys::OPTION_ENABLE_CHECK_UPDATE, &opt) {
-        std::thread::spawn(move || allow_err!(do_check_software_update()));
-    }
+    // This build never contacts RustDesk's update servers.
 }
 
 pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String> {
@@ -1185,8 +1184,11 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
 
 // No need to check `danger_accept_invalid_cert` for now.
 // Because the url is always `https://api.rustdesk.com/version/latest`.
+#[allow(unreachable_code)]
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+    // This build never contacts RustDesk's update servers.
+    return Ok(());
     let (request, url) =
         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
     let proxy_conf = Config::get_socks();
@@ -1235,6 +1237,14 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
 #[inline]
 pub fn get_app_name() -> String {
     hbb_common::config::APP_NAME.read().unwrap().clone()
+}
+
+/// User-visible product name. Internal identifiers (service name, config
+/// directories, URI scheme, executable name) intentionally keep using
+/// `APP_NAME` so existing installs stay compatible.
+#[inline]
+pub fn get_display_name() -> &'static str {
+    "Localdesk"
 }
 
 #[inline]
@@ -1318,7 +1328,9 @@ fn get_api_server_(api: String, custom: String) -> String {
             return format!("http://{}", s);
         }
     }
-    "https://admin.rustdesk.com".to_owned()
+    // No default API server: without a custom rendezvous server or an explicit
+    // `api-server` option there is nothing to talk to.
+    "".to_owned()
 }
 
 #[inline]
@@ -1475,7 +1487,11 @@ fn api_error_for_log(url: &str, detail: impl std::fmt::Display) -> String {
 
 #[inline]
 fn get_tcp_proxy_addr() -> String {
-    check_port(Config::get_rendezvous_server(), RENDEZVOUS_PORT)
+    let server = Config::get_rendezvous_server();
+    if server.is_empty() {
+        return String::new();
+    }
+    check_port(server, RENDEZVOUS_PORT)
 }
 
 /// Send an HTTP request via the rendezvous server's TCP proxy using protobuf.
@@ -3104,8 +3120,73 @@ pub fn get_control_permission(
     }
 }
 
+/// Whether `ip` is an address on the local network: RFC1918 private, loopback
+/// or link-local for IPv4 (plus CGNAT 100.64.0.0/10, which `lan.rs` also treats
+/// as local); loopback, link-local or unique-local for IPv6.
+pub fn is_lan_ip(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || matches!(v4.octets(), [100, 64..=127, _, _])
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_lan_ip(&std::net::IpAddr::V4(v4));
+            }
+            v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unique_local()
+        }
+    }
+}
+
+/// Extract the bare IP literal from `ip`, `ip:port`, `[v6]` or `[v6]:port`.
+fn ip_literal_of(peer: &str) -> Option<std::net::IpAddr> {
+    let peer = peer.trim();
+    let bare = if let Some(rest) = peer.strip_prefix('[') {
+        rest.split(']').next()?
+    } else if peer.matches(':').count() == 1 {
+        peer.split(':').next()?
+    } else {
+        peer
+    };
+    bare.parse().ok()
+}
+
+/// Whether an IP connect target (`ip`, `ip:port`, `[v6]:port`) is on the LAN.
+pub fn is_lan_host(peer: &str) -> bool {
+    ip_literal_of(peer).map(|ip| is_lan_ip(&ip)).unwrap_or(false)
+}
+
+/// Whether a `domain:port` connect target resolves only to LAN addresses.
+pub async fn is_lan_domain(peer: &str) -> bool {
+    let addrs: Vec<SocketAddr> = match tokio::net::lookup_host(peer).await {
+        Ok(addrs) => addrs.collect(),
+        Err(_) => return false,
+    };
+    !addrs.is_empty() && addrs.iter().all(|a| is_lan_ip(&a.ip()))
+}
+
+/// LAN address of a peer found by LAN discovery, if `id` matches one.
+pub fn lan_discovered_peer_ip(id: &str) -> Option<String> {
+    config::LanPeers::load()
+        .peers
+        .iter()
+        .find(|p| p.id == id)
+        .and_then(|p| {
+            p.ip_mac.keys().find_map(|ip| {
+                ip.parse::<std::net::IpAddr>()
+                    .ok()
+                    .filter(|a| is_lan_ip(a))
+                    .map(|_| ip.clone())
+            })
+        })
+}
+
 pub fn is_direct_ip_access(peer: &str) -> bool {
-    hbb_common::is_ip_str(peer) || hbb_common::is_domain_port_str(peer)
+    hbb_common::is_ip_str(peer)
+        || hbb_common::is_domain_port_str(peer)
+        || lan_discovered_peer_ip(peer).is_some()
 }
 
 // Align the maximum length of the peer id to the maximum length of the peer id in the server.
@@ -3129,6 +3210,49 @@ mod tests {
         self,
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
+
+    #[test]
+    fn lan_ip_classification() {
+        for ip in [
+            "10.0.0.1",
+            "172.16.5.4",
+            "192.168.1.10",
+            "127.0.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+        ] {
+            assert!(is_lan_ip(&ip.parse().unwrap()), "{ip} should be LAN");
+        }
+        for ip in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "192.0.2.1",
+            "203.0.113.5",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!is_lan_ip(&ip.parse().unwrap()), "{ip} should not be LAN");
+        }
+    }
+
+    #[test]
+    fn lan_host_classification() {
+        for host in [
+            "192.168.1.5",
+            "192.168.1.5:21118",
+            "10.0.0.2:1",
+            "[fe80::1]:21118",
+            "fe80::1",
+            "[fd00::5]",
+        ] {
+            assert!(is_lan_host(host), "{host} should be LAN");
+        }
+        for host in ["8.8.8.8", "8.8.8.8:21118", "example.com:80", "not-an-ip"] {
+            assert!(!is_lan_host(host), "{host} should not be LAN");
+        }
+    }
 
     #[test]
     fn relay_uuid_rejects_control_bytes_but_not_other_id_formats() {

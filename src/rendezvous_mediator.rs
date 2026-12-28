@@ -332,10 +332,6 @@ impl RendezvousMediator {
             }
         }
         crate::hbbs_http::sync::start();
-        #[cfg(target_os = "windows")]
-        if crate::platform::is_installed() && crate::is_server() {
-            crate::updater::start_auto_update();
-        }
         check_zombie();
         let server = new_server();
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
@@ -345,13 +341,18 @@ impl RendezvousMediator {
         tokio::spawn(async move {
             direct_server(server_cloned).await;
         });
-        #[cfg(target_os = "android")]
+        // LAN-only build: always answer LAN discovery, installed or portable.
+        #[cfg(not(target_os = "ios"))]
         let start_lan_listening = true;
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let start_lan_listening = crate::platform::is_installed();
         if start_lan_listening {
             std::thread::spawn(move || {
                 allow_err!(super::lan::start_listening());
+            });
+            // Keep the discovered-peer list fresh even when the peers view is
+            // not open; each scan is a single broadcast ping per interface.
+            std::thread::spawn(|| loop {
+                allow_err!(crate::lan::discover());
+                std::thread::sleep(std::time::Duration::from_secs(60));
             });
         }
         scrap::codec::test_av1();
@@ -1425,10 +1426,9 @@ async fn direct_server(server: ServerPtr) {
     let mut listener = None;
     let mut port = 0;
     loop {
-        let disabled = !option2bool(
-            OPTION_DIRECT_SERVER,
-            &Config::get_option(OPTION_DIRECT_SERVER),
-        ) || option2bool("stop-service", &Config::get_option("stop-service"));
+        // LAN-only build: the direct server is the only way in, so it is
+        // always enabled (the `direct-server` option is ignored).
+        let disabled = option2bool("stop-service", &Config::get_option("stop-service"));
         if !disabled && listener.is_none() {
             port = get_direct_port();
             match hbb_common::tcp::listen_any(port as _).await {
@@ -1462,6 +1462,11 @@ async fn direct_server(server: ServerPtr) {
                 continue;
             }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
+                // LAN-only build: the direct server only serves local-network peers.
+                if !crate::common::is_lan_ip(&addr.ip()) {
+                    log::info!("reject non-LAN direct access from {}", addr);
+                    continue;
+                }
                 stream.set_nodelay(true).ok();
                 log::info!("direct access from {}", addr);
                 let local_addr = stream

@@ -438,6 +438,10 @@ impl Client {
         }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
+            // This build only connects over the LAN: reject public IP literals.
+            if !crate::common::is_lan_host(peer) {
+                bail!("Only LAN IP addresses can be connected to");
+            }
             return Ok((
                 (
                     connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
@@ -453,9 +457,34 @@ impl Client {
         }
         // Allow connect to {domain}:{port}
         if hbb_common::is_domain_port_str(peer) {
+            // Same LAN-only rule for name-based targets: every resolved
+            // address must be on the local network.
+            if !crate::common::is_lan_domain(peer).await {
+                bail!("Only LAN addresses can be connected to");
+            }
             return Ok((
                 (
                     connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
+                    true,
+                    None,
+                    None,
+                    "TCP",
+                ),
+                (0, "".to_owned()),
+                false,
+            ));
+        }
+        // A peer discovered on the LAN is dialed directly at its LAN address;
+        // no rendezvous server is needed for that.
+        if let Some(ip) = crate::common::lan_discovered_peer_ip(peer) {
+            return Ok((
+                (
+                    connect_tcp_local(
+                        check_port(ip, RELAY_PORT + 1),
+                        None,
+                        CONNECT_TIMEOUT,
+                    )
+                    .await?,
                     true,
                     None,
                     None,
@@ -476,6 +505,10 @@ impl Client {
             crate::get_rendezvous_server(1_000).await
         } else {
             if other_server == PUBLIC_SERVER {
+                // This build ships without the public RustDesk servers.
+                if RENDEZVOUS_SERVERS.is_empty() {
+                    bail!("The public RustDesk rendezvous server is not available in this build");
+                }
                 (
                     check_port(RENDEZVOUS_SERVERS[0], RENDEZVOUS_PORT),
                     RENDEZVOUS_SERVERS[1..]
@@ -488,6 +521,9 @@ impl Client {
                 (check_port(other_server, RENDEZVOUS_PORT), Vec::new(), true)
             }
         };
+        if rendezvous_server.is_empty() {
+            bail!("No rendezvous server configured; connect by LAN IP address or set a custom rendezvous server");
+        }
 
         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot
         // be used, so probing v6 reachability is wasted work on every such connection.

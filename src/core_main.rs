@@ -113,8 +113,11 @@ pub fn core_main() -> Option<CoreMainAction> {
         // Because `--server` process is the System user's process. We can't get the arguments in `check_process()`.
         // We can assume that self service running means the server is also running on Windows.
         #[cfg(target_os = "windows")]
-        let should_check_start_tray = crate::platform::is_self_service_running()
-            && crate::platform::is_cur_exe_the_installed();
+        let should_check_start_tray = (crate::platform::is_self_service_running()
+            && crate::platform::is_cur_exe_the_installed())
+            || hbb_common::config::LocalConfig::get_option(
+                crate::platform::windows::OPT_KEEP_IN_TRAY,
+            ) == "Y";
         if should_check_start_tray && !crate::check_process("--tray", true) {
             #[cfg(target_os = "linux")]
             hbb_common::allow_err!(crate::platform::check_autostart_config());
@@ -140,6 +143,12 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(windows)]
     if args.contains(&"--connect".to_string()) || args.contains(&"--view-camera".to_string()) {
         base::platform::windows::start_cpu_performance_monitor();
+    }
+    #[cfg(windows)]
+    if args.is_empty() {
+        // Keep the per-user Run entries in sync with the launch-at-login
+        // options on every normal start. HKCU needs no elevation.
+        crate::platform::windows::sync_login_items();
     }
     #[cfg(feature = "flutter")]
     if _is_flutter_invoke_new_connection {
@@ -281,7 +290,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                     },
                 };
                 Toast::new(Toast::POWERSHELL_APP_ID)
-                    .title(&config::APP_NAME.read().unwrap())
+                    .title(crate::get_display_name())
                     .text1(&translate(text))
                     .sound(Some(Sound::Default))
                     .duration(Duration::Short)
@@ -313,7 +322,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                     }
                 };
                 Toast::new(Toast::POWERSHELL_APP_ID)
-                    .title(&config::APP_NAME.read().unwrap())
+                    .title(crate::get_display_name())
                     .text1(&text)
                     .sound(Some(Sound::Default))
                     .duration(Duration::Short)
@@ -365,6 +374,23 @@ pub fn core_main() -> Option<CoreMainAction> {
                 if crate::platform::is_win_10_or_greater() {
                     remote_printer::uninstall_printer(&crate::get_app_name());
                     log::info!("Remote printer uninstalled");
+                }
+                return None;
+            } else if args[0] == "--service-autostart" {
+                // Elevated helper invoked by `main_set_service_autostart`:
+                // apply `sc config <svc> start= auto|demand`, then persist the
+                // matching local option so the settings toggle reflects reality.
+                let auto_start = args.get(1).map(|s| s == "Y").unwrap_or(true);
+                match platform::set_service_start_type(auto_start) {
+                    Ok(()) => {
+                        hbb_common::config::LocalConfig::set_option(
+                            platform::windows::OPT_SERVICE_AUTO_START.to_owned(),
+                            if auto_start { "Y" } else { "N" }.to_owned(),
+                        );
+                    }
+                    Err(err) => {
+                        log::error!("Failed to set service start type: {err}");
+                    }
                 }
                 return None;
             }

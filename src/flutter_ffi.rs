@@ -2470,6 +2470,38 @@ pub fn main_start_service() {
     }
 }
 
+/// Re-apply the per-user Run registry entries after the launch-at-login
+/// options changed. No-op on non-Windows builds.
+pub fn main_sync_login_items() {
+    #[cfg(windows)]
+    crate::platform::windows::sync_login_items();
+}
+
+/// Set the installed service's start type to Automatic (`true`) or Manual
+/// (`false`). Elevates through UAC when needed; the elevated helper persists
+/// the matching local option once `sc config` succeeds.
+pub fn main_set_service_autostart(enable: bool) -> hbb_common::anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        if crate::platform::is_elevated(None).unwrap_or(false) {
+            crate::platform::windows::set_service_start_type(enable)?;
+            config::LocalConfig::set_option(
+                crate::platform::windows::OPT_SERVICE_AUTO_START.to_owned(),
+                if enable { "Y" } else { "N" }.to_owned(),
+            );
+            return Ok(());
+        }
+        let arg = format!(
+            "--service-autostart {}",
+            if enable { "Y" } else { "N" }
+        );
+        if !crate::platform::elevate(&arg)? {
+            hbb_common::bail!("Elevation was cancelled");
+        }
+    }
+    Ok(())
+}
+
 pub fn main_update_temporary_password() {
     update_temporary_password();
 }

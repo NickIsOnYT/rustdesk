@@ -424,6 +424,7 @@ class _GeneralState extends State<_General> {
               : null,
       children: [
         if (!isWeb) service(),
+        if (isWindows) windowsStartup(),
         theme(),
         _Card(title: 'Language', children: [language()]),
         if (!isWeb) hwcodec(),
@@ -528,6 +529,65 @@ class _GeneralState extends State<_General> {
         }, enabled: serviceBtnEnabled.value)
       ]);
     });
+  }
+
+  Widget windowsStartup() {
+    return _Card(title: 'Windows', children: [
+      _OptionCheckBox(
+        context,
+        'Start Localdesk at Windows startup',
+        kOptionLocaldeskLaunchAtLogin,
+        isServer: false,
+        optGetter: () =>
+            bind.mainGetLocalOption(key: kOptionLocaldeskLaunchAtLogin) == 'Y',
+        optSetter: (k, v) async {
+          await bind.mainSetLocalOption(key: k, value: v ? 'Y' : 'N');
+          await bind.mainSyncLoginItems();
+        },
+      ),
+      _OptionCheckBox(
+        context,
+        'Start Localdesk in tray at Windows startup',
+        kOptionLocaldeskLaunchTrayAtLogin,
+        isServer: false,
+        optGetter: () =>
+            bind.mainGetLocalOption(key: kOptionLocaldeskLaunchTrayAtLogin) ==
+                'Y',
+        optSetter: (k, v) async {
+          await bind.mainSetLocalOption(key: k, value: v ? 'Y' : 'N');
+          await bind.mainSyncLoginItems();
+        },
+      ),
+      _OptionCheckBox(
+        context,
+        'Start service at Windows startup',
+        kOptionLocaldeskServiceAutoStart,
+        isServer: false,
+        enabled: bind.mainIsInstalled(),
+        // The service is created with start= auto, so the default is on.
+        optGetter: () =>
+            bind.mainGetLocalOption(key: kOptionLocaldeskServiceAutoStart) !=
+                'N',
+        optSetter: (k, v) async {
+          try {
+            await bind.mainSetServiceAutostart(enable: v);
+          } catch (e) {
+            showToast(e.toString());
+          }
+        },
+      ),
+      _OptionCheckBox(
+        context,
+        'Keep Localdesk in tray when service is stopped',
+        kOptionLocaldeskKeepInTray,
+        isServer: false,
+        optGetter: () =>
+            bind.mainGetLocalOption(key: kOptionLocaldeskKeepInTray) == 'Y',
+        optSetter: (k, v) async {
+          await bind.mainSetLocalOption(key: k, value: v ? 'Y' : 'N');
+        },
+      ),
+    ]);
   }
 
   Widget other() {
@@ -2675,7 +2735,7 @@ class _AboutState extends State<_About> {
       final scrollController = ScrollController();
       return SingleChildScrollView(
         controller: scrollController,
-        child: _Card(title: translate('About RustDesk'), children: [
+        child: _Card(title: translate('About Localdesk'), children: [
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

@@ -29,7 +29,7 @@ class McpServerManager {
 
   bool get running => _listening;
 
-  /// The entry an MCP client needs to start this RustDesk over stdio.
+  /// The entry an MCP client needs to start this Localdesk over stdio.
   Map<String, dynamic> clientConfig() => {
         'mcpServers': {
           'rustdesk': {
@@ -111,7 +111,7 @@ class McpServerManager {
     if (await windowManager.isMinimized()) await windowManager.restore();
     await windowManager.show();
     await windowManager.focus();
-    // Closing the main window took it off the list of windows that keep RustDesk
+    // Closing the main window took it off the list of windows that keep Localdesk
     // running.
     await rustDeskWinManager.registerActiveWindow(kWindowMainId);
     await RdPlatformChannel.instance.raiseWindow();

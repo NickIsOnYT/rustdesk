@@ -67,10 +67,20 @@ fn make_tray() -> hbb_common::ResultType<()> {
     let hide_stop_service = crate::ui_interface::get_builtin_option(
         keys::OPTION_HIDE_STOP_SERVICE,
     ) == "Y";
-    // The tray icon is only shown when the service is running, so we don't need to check
-    // the `stop-service` option here.
+    // The "Stop service" item runs the service-removal flow, which only makes
+    // sense when a service is actually installed. In keep-in-tray mode the
+    // tray can outlive an absent/stopped service, so offer a plain Quit then.
+    #[cfg(windows)]
+    let service_installed = crate::platform::is_installed_daemon();
+    #[cfg(not(windows))]
+    let service_installed = true;
+    let quit_label = if service_installed {
+        translate("Stop service".to_owned())
+    } else {
+        translate("Quit".to_owned())
+    };
     let quit_i = if !hide_stop_service {
-        Some(MenuItem::new(translate("Stop service".to_owned()), true, None))
+        Some(MenuItem::new(quit_label, true, None))
     } else {
         None
     };
@@ -84,7 +94,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
         if count == 0 {
             format!(
                 "{} {}",
-                crate::get_app_name(),
+                crate::get_display_name(),
                 translate("Service is running".to_owned()),
             )
         } else {
@@ -209,6 +219,10 @@ fn make_tray() -> hbb_common::ResultType<()> {
                         .unwrap()
                         .as_mut()
                         .map(|t| t.set_visible(false));
+                    if !service_installed {
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
                     if !crate::platform::uninstall_service(false, false) {
                         *control_flow = ControlFlow::Exit;
                     }

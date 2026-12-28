@@ -4377,6 +4377,75 @@ pub fn is_service_running(service_name: &str) -> bool {
     }
 }
 
+// Local options (LocalConfig keys) backing the Windows startup toggles.
+pub const OPT_LAUNCH_AT_LOGIN: &str = "localdesk-launch-at-login";
+pub const OPT_LAUNCH_TRAY_AT_LOGIN: &str = "localdesk-launch-tray-at-login";
+pub const OPT_SERVICE_AUTO_START: &str = "localdesk-service-auto-start";
+pub const OPT_KEEP_IN_TRAY: &str = "localdesk-keep-in-tray";
+
+const LOGIN_RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const LOGIN_RUN_APP_VALUE: &str = "Localdesk";
+const LOGIN_RUN_TRAY_VALUE: &str = "Localdesk Tray";
+
+/// Reconcile the per-user `Run` registry entries with the launch-at-login
+/// options. HKCU needs no elevation, so this is safe to run on every start.
+pub fn sync_login_items() {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe.to_string_lossy().to_string(),
+        Err(err) => {
+            log::warn!("Failed to resolve exe path for login items: {err}");
+            return;
+        }
+    };
+    let app_enabled =
+        hbb_common::config::LocalConfig::get_option(OPT_LAUNCH_AT_LOGIN) == "Y";
+    let tray_enabled =
+        hbb_common::config::LocalConfig::get_option(OPT_LAUNCH_TRAY_AT_LOGIN) == "Y";
+    let entries = [
+        (LOGIN_RUN_APP_VALUE, format!("\"{exe}\""), app_enabled),
+        (LOGIN_RUN_TRAY_VALUE, format!("\"{exe}\" --tray"), tray_enabled),
+    ];
+    let run_key = match RegKey::predef(HKEY_CURRENT_USER).create_subkey(LOGIN_RUN_KEY) {
+        Ok((key, _)) => key,
+        Err(err) => {
+            log::warn!("Failed to open {LOGIN_RUN_KEY} for login items: {err}");
+            return;
+        }
+    };
+    for (name, command, enabled) in entries {
+        let result = if enabled {
+            run_key.set_value(name, &command)
+        } else {
+            run_key.delete_value(name)
+        };
+        if let Err(err) = result {
+            // A missing value is the desired end state for disabled entries.
+            if enabled || err.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("Failed to update login item {name}: {err}");
+            }
+        }
+    }
+}
+
+/// Set the installed service's start type to Automatic or Manual (demand).
+/// Requires an elevated process; callers should go through `--service-autostart`.
+pub fn set_service_start_type(auto_start: bool) -> ResultType<()> {
+    let app_name = crate::get_app_name();
+    let start_type = if auto_start { "auto" } else { "demand" };
+    let output = std::process::Command::new("C:\\Windows\\System32\\sc.exe")
+        .args(["config", &app_name, "start=", start_type])
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "sc config {} start= {} failed: {}",
+            app_name,
+            start_type,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 pub fn is_installed_daemon() -> bool {
     const SERVICE_QUERY_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
     let service_name = crate::get_app_name();

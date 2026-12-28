@@ -24,6 +24,18 @@ const String kPlatformAdditionsIsInstalled = "is_installed";
 const String kPlatformAdditionsIddImpl = "idd_impl";
 const String kPlatformAdditionsRustDeskVirtualDisplays =
     "rustdesk_virtual_displays";
+
+// User-visible product name. Internal identifiers (exe name, service name,
+// config dirs, protocol scheme) intentionally remain "RustDesk".
+const String kAppDisplayName = "Localdesk";
+
+// LocalConfig keys for the Windows startup/tray toggles.
+const String kOptionLocaldeskLaunchAtLogin = "localdesk-launch-at-login";
+const String kOptionLocaldeskLaunchTrayAtLogin =
+    "localdesk-launch-tray-at-login";
+const String kOptionLocaldeskServiceAutoStart =
+    "localdesk-service-auto-start";
+const String kOptionLocaldeskKeepInTray = "localdesk-keep-in-tray";
 const String kPlatformAdditionsAmyuniVirtualDisplays =
     "amyuni_virtual_displays";
 const String kPlatformAdditionsHasFileClipboard = "has_file_clipboard";
