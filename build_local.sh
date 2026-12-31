@@ -102,11 +102,113 @@ build_android() {
     export ANDROID_NDK_HOME="$ndk_home"
     export ANDROID_NDK_ROOT="$ndk_home"
 
-    # OpenSSL and friends come from the vcpkg arm64-android triplet.
+    # OpenSSL comes from the vcpkg arm64-android triplet. Its objects
+    # reference a few symbols missing from bionic at --platform 21
+    # (stdin/stderr, __*_chk); getrandom_shim.o below covers those.
     export VCPKG_ROOT
     export OPENSSL_DIR="$VCPKG_ROOT/installed/arm64-android"
     export OPENSSL_STATIC=1
     export OPENSSL_NO_VENDOR=1
+
+    # libsodium-sys's build script picks its prebuilt MSVC lib whenever the
+    # *host* is Windows (cfg!(windows) bug, same class as hwcodec), so
+    # cross-compiling to Android would link a Windows .lib. Point it at the
+    # arm64 libsodium.a built by `vcpkg install libsodium:arm64-android`.
+    local syslibs="$PWD/target/android-syslibs"
+    if [[ ! -f "$syslibs/libsodium.a" ]]; then
+        echo "error: $syslibs/libsodium.a missing; run:" >&2
+        echo "  cd ~/vcpkg && ./vcpkg install libsodium:arm64-android" >&2
+        echo "  then copy installed/arm64-android/lib/libsodium.a there" >&2
+        exit 1
+    fi
+    export SODIUM_LIB_DIR="$syslibs"
+
+    # getrandom() only exists in bionic from API 28; the vcpkg libsodium.a
+    # (and std) reference it even at --platform 21. Link a small shim that
+    # wraps the syscall with a /dev/urandom fallback. Target-scoped rustflags
+    # keep it off the host (build-script/proc-macro) link.
+    local shim_c="$syslibs/getrandom_shim.c"
+    local shim_o="$syslibs/getrandom_shim.o"
+    if [[ ! -f "$shim_c" ]]; then
+        cat > "$shim_c" <<'EOF'
+#define _GNU_SOURCE
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <string.h>
+#include <stdio.h>
+
+/* bionic exposes stdin/stdout/stderr as macros over __sF; the OpenSSL
+ * objects reference them as real symbols instead. */
+#undef stdin
+#undef stdout
+#undef stderr
+
+/*
+ * Backports for symbols missing from bionic at --platform 21:
+ *
+ * - getrandom() was added in API 28. Wrap the raw syscall with a
+ *   /dev/urandom fallback for kernels older than 3.17.
+ * - stdin/stdout/stderr globals were added in API 28 (referenced only by
+ *   OpenSSL's UI code, which is never exercised).
+ * - __poll_chk / __memchr_chk are fortify wrappers emitted by the vcpkg
+ *   Android OpenSSL build; pass through to the real functions.
+ */
+
+ssize_t getrandom(void *buf, size_t buflen, unsigned int flags)
+{
+    long ret = syscall(__NR_getrandom, buf, buflen, flags);
+    if (ret >= 0 || errno != ENOSYS) {
+        return ret;
+    }
+
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return -1;
+    }
+
+    char *p = buf;
+    size_t remaining = buflen;
+    while (remaining > 0) {
+        ssize_t n = read(fd, p, remaining);
+        if (n <= 0) {
+            int saved = errno;
+            close(fd);
+            errno = saved;
+            return -1;
+        }
+        p += n;
+        remaining -= n;
+    }
+    close(fd);
+    return (ssize_t)buflen;
+}
+
+FILE *stdin;
+FILE *stdout;
+FILE *stderr;
+
+int __poll_chk(struct pollfd *fds, nfds_t nfds, int timeout, size_t fdssize)
+{
+    (void)fdssize;
+    return poll(fds, nfds, timeout);
+}
+
+void *__memchr_chk(const void *s, int c, size_t n, size_t slen)
+{
+    (void)slen;
+    return memchr(s, c, n);
+}
+EOF
+    fi
+    if [[ ! -f "$shim_o" ]]; then
+        "$ndk_home/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android21-clang.cmd" \
+            -O2 -c "$shim_c" -o "$shim_o"
+    fi
+    export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=$(cygpath -m "$shim_o")"
 
     # bindgen's libclang cannot locate the NDK builtin headers; point it at the
     # NDK sysroot and the LLVM clang resource dir explicitly.
@@ -133,8 +235,17 @@ build_android() {
     # debug key like CI does, and restore build.gradle afterwards.
     local gradle_file="flutter/android/app/build.gradle"
     sed -i 's/signingConfigs\.release/signingConfigs.debug/g' "$gradle_file"
-    restore_gradle() { git checkout -- "$gradle_file" 2>/dev/null || true; }
+    restore_gradle() { git checkout -- flutter/android/app/build.gradle 2>/dev/null || true; }
     trap restore_gradle EXIT
+
+    # Android Studio's bundled JBR (Java 25) is too new for this project's
+    # Gradle 8.11, and Flutter prefers it over JAVA_HOME, so point the
+    # Flutter tool at a JDK 17 via --jdk-dir (JDK17= overrides the path).
+    local jdk17="${JDK17:-/c/Users/nicks/AppData/Local/Programs/Eclipse Adoptium/jdk-17.0.19.10-hotspot}"
+    if [[ -x "$jdk17/bin/java.exe" ]]; then
+        "$FLUTTER" config --jdk-dir "$(cygpath -m "$jdk17")" >/dev/null
+        export JAVA_HOME="$(cygpath -m "$jdk17")"
+    fi
 
     (cd flutter && "$FLUTTER" build apk --release \
         --target-platform android-arm64 --split-per-abi)
