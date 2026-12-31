@@ -877,8 +877,10 @@ def build_flutter_windows(version, features, skip_portable_pack):
     os.chdir('flutter')
     system2('flutter build windows --release')
     os.chdir('..')
-    shutil.copy2('target/release/deps/dylib_virtual_display.dll',
-                 flutter_build_dir_2)
+    virtual_display_dll = 'target/release/deps/dylib_virtual_display.dll'
+    if not os.path.exists(virtual_display_dll):
+        virtual_display_dll = 'target/release/dylib_virtual_display.dll'
+    shutil.copy2(virtual_display_dll, flutter_build_dir_2)
     if skip_portable_pack:
         return
     os.chdir('libs/portable')
