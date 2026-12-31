@@ -7,9 +7,10 @@
 #   ./build_local.sh android    # Android only
 #
 # Outputs:
-#   builds/windows/   - full portable app folder (rustdesk.exe + DLLs; the exe
+#   builds/windows/   - full portable app folder (Localdesk.exe + DLLs; the exe
 #                      needs its sibling DLLs to run, so the whole Release
-#                      directory is copied, not just the .exe)
+#                      directory is copied, not just the .exe) plus, when the
+#                      portable packer deps are available, Localdesk-<ver>-install.exe
 #   builds/android/   - Localdesk-arm64.apk
 #
 # Notes:
@@ -75,8 +76,8 @@ EOF
     python build.py --flutter --hwcodec --skip-portable-pack
 
     local rel_dir="flutter/build/windows/x64/runner/Release"
-    if [[ ! -f "$rel_dir/rustdesk.exe" ]]; then
-        echo "error: $rel_dir/rustdesk.exe not found after build" >&2
+    if [[ ! -f "$rel_dir/Localdesk.exe" ]]; then
+        echo "error: $rel_dir/Localdesk.exe not found after build" >&2
         exit 1
     fi
 
@@ -84,6 +85,24 @@ EOF
     rm -rf "$BUILDS_DIR/windows/Localdesk"
     cp -r "$rel_dir" "$BUILDS_DIR/windows/Localdesk"
     echo "Windows build copied to $BUILDS_DIR/windows/Localdesk/"
+
+    # Best-effort: also package the self-extracting installer. Needs the
+    # portable packer's python deps; a failure here is non-fatal because the
+    # Release bundle above is already usable.
+    local version
+    version="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\([^"]*\)".*/\1/')"
+    if (cd libs/portable && python generate.py \
+            -f "../../$rel_dir" -o . \
+            -e "../../$rel_dir/Localdesk.exe" >/dev/null); then
+        local installer="Localdesk-${version}-install.exe"
+        if [[ -f target/release/rustdesk-portable-packer.exe ]]; then
+            mv -f target/release/rustdesk-portable-packer.exe "$installer"
+            cp "$installer" "$BUILDS_DIR/windows/"
+            echo "Installer copied to $BUILDS_DIR/windows/$installer"
+        fi
+    else
+        echo "warning: portable installer packaging failed; Release bundle is still usable" >&2
+    fi
 }
 
 # ---------------------------------------------------------------------------

@@ -26,7 +26,8 @@ const String kPlatformAdditionsRustDeskVirtualDisplays =
     "rustdesk_virtual_displays";
 
 // User-visible product name. Internal identifiers (exe name, service name,
-// config dirs, protocol scheme) intentionally remain "RustDesk".
+// config dirs, protocol scheme) use the same "Localdesk" app name so the
+// install coexists with a regular RustDesk install instead of adopting it.
 const String kAppDisplayName = "Localdesk";
 
 // LocalConfig keys for the Windows startup/tray toggles.
